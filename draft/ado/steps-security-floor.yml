@@ -1,0 +1,78 @@
+# security-floor for Azure DevOps: the same deterministic checks as
+# .github/workflows/floor.yml, as a step template. Callers reference it from a repository
+# resource pinned to a 40-character commit SHA, so a PR in the calling repo can't weaken it.
+# The calling job needs `- checkout: self` with `fetchDepth: 0` before this template.
+#
+# PR builds (Build.Reason = PullRequest) check out the merge commit: HEAD^1 is the target
+# branch, HEAD^2 the PR head, so the PR's own commits are merge-base..HEAD^2. Other builds
+# scan HEAD^1..HEAD (one PR completion per commit on main), or all history without a parent.
+# Make the calling pipeline a required build-validation policy on main.
+
+parameters:
+  - name: gitleaksVersion
+    type: string
+    default: "8.30.1"
+  - name: gitleaksSha256
+    type: string
+    default: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+steps:
+  - bash: |
+      set -euo pipefail
+      tgz="$(Agent.TempDirectory)/gitleaks.tar.gz"
+      curl -fsSL -o "$tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+      echo "$SHA256  $tgz" | sha256sum -c -
+      mkdir -p "$(Agent.TempDirectory)/bin"
+      tar -xzf "$tgz" -C "$(Agent.TempDirectory)/bin" gitleaks
+      echo "##vso[task.prependpath]$(Agent.TempDirectory)/bin"
+    displayName: security-floor - install gitleaks (pinned by sha256)
+    env:
+      VERSION: ${{ parameters.gitleaksVersion }}
+      SHA256: ${{ parameters.gitleaksSha256 }}
+
+  - bash: |
+      set -euo pipefail
+      if [ "$REASON" = "PullRequest" ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
+        head="$(git rev-parse HEAD^2)"; base="$(git merge-base HEAD^1 HEAD^2)"; pr=true
+      elif git rev-parse -q --verify HEAD^1 >/dev/null; then
+        head="$(git rev-parse HEAD)"; base="$(git rev-parse HEAD^1)"; pr=false
+      else
+        head="$(git rev-parse HEAD)"; base=""; pr=false
+      fi
+      echo "Scanning ${base:-<all history>}..$head (PR: $pr)"
+
+      cfg="$(Agent.TempDirectory)/floor-gitleaks.toml"
+      cat > "$cfg" <<'TOML'
+      [extend]
+      useDefault = true
+
+      [[rules]]
+      id = "reviewloop-canary"
+      description = "review-loop canary"
+      regex = '''REVIEWLOOP_CANARY_[A-Z0-9]{20}'''
+      TOML
+      # The repo's own .gitleaksignore doesn't count: gitleaks 8.30 reads <source>/.gitleaksignore
+      # whatever --gitleaks-ignore-path says, so the source is an empty dir and git finds the
+      # repo through GIT_DIR/GIT_WORK_TREE.
+      empty="$(Agent.TempDirectory)/floor-empty"; mkdir -p "$empty"
+      if [ -n "$base" ]; then range="$base..$head"; else range="$head"; fi
+      GIT_DIR="$(git rev-parse --absolute-git-dir)" GIT_WORK_TREE="$(git rev-parse --show-toplevel)" \
+        gitleaks git "$empty" --config "$cfg" --gitleaks-ignore-path "$empty" --ignore-gitleaks-allow \
+        --log-opts="$range" --redact --no-banner --exit-code 1
+
+      if [ "$pr" = true ]; then
+        # Same classes as review-loop's control-weakening rules (ci-config, scanner-config, git-hooks,
+        # review-loop-config).
+        guarded='(^|/)\.github/(workflows|actions)/|(^|/)azure-pipelines[^/]*\.ya?ml$|(^|/)\.azure-?pipelines?/|(^|/)\.pipelines/|(^|/)\.gitlab-ci\.ya?ml$|(^|/)\.(circleci|buildkite)/|(^|/)Jenkinsfile$|(^|/)bitbucket-pipelines\.ya?ml$|(^|/)\.gitleaks(\.toml|ignore)$|(^|/)\.semgrep(ignore|\.ya?ml)?(/|$)|(^|/)\.?trivy(ignore|\.ya?ml)$|(^|/)\.?osv-scanner\.toml$|(^|/)\.snyk$|(^|/)CODEOWNERS$|(^|/)\.gitattributes$|(^|/)\.gitmodules$|(^|/)\.(npmrc|yarnrc(\.yml)?)$|(^|/)pip\.conf$|(^|/)\.(husky|githooks)/|(^|/)lefthook\.ya?ml$|(^|/)\.pre-commit-config\.ya?ml$|(^|/)\.review-loop\.toml$'
+        changed="$(git diff --name-only "$base" "$head")"
+        hits="$(grep -Ei "$guarded" <<<"$changed" || true)"
+        if [ -n "$hits" ]; then
+          echo "##vso[task.logissue type=error]This PR changes guarded config; it needs an approver with policy-bypass rights:"
+          echo "$hits"
+          exit 1
+        fi
+        echo "No guarded config changed."
+      fi
+    displayName: security-floor - secrets and guarded paths
+    env:
+      REASON: $(Build.Reason)

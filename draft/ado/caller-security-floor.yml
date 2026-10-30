@@ -1,0 +1,24 @@
+# Goes into a client repo as its own pipeline (e.g. .pipelines/security-floor.yml), set as a
+# required build-validation policy on main. <SHA> is a full 40-character commit SHA of the
+# template repo; bump it deliberately.
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: ubuntu-latest
+
+resources:
+  repositories:
+    - repository: floor
+      type: github
+      name: andreasheige/security-floor
+      endpoint: <github-service-connection>
+      ref: <SHA>
+
+steps:
+  - checkout: self
+    fetchDepth: 0
+    persistCredentials: false
+  - template: draft/ado/steps-security-floor.yml@floor
