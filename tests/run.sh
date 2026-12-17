@@ -80,6 +80,14 @@ for f in .github/workflows/ci.yml .gitleaksignore .husky/pre-push .review-loop.t
   check "PR touching $f fails guarded paths" 2 "$(run_floor "$r" pull_request "$base" "$(git -C "$r" rev-parse HEAD)" "")"
 done
 
+# 5b. non-ASCII name (git would quote it) and a guarded file moved away both fail the guarded-path step
+r="$(new_repo unicode)"; base="$(git -C "$r" rev-parse HEAD)"
+git -C "$r" switch -q -c feat/x; mkdir -p "$r/.github/workflows"; echo "x" > "$r/.github/workflows/ä.yml"; commit "$r"
+check "PR adding a non-ASCII workflow name fails guarded paths" 2 "$(run_floor "$r" pull_request "$base" "$(git -C "$r" rev-parse HEAD)" "")"
+r="$(new_repo moved-away)"; mkdir -p "$r/.githooks"; echo "x" > "$r/.githooks/pre-commit"; commit "$r"; base="$(git -C "$r" rev-parse HEAD)"
+git -C "$r" switch -q -c feat/x; git -C "$r" mv .githooks/pre-commit unguarded.sh; commit "$r"
+check "PR moving a guarded file away fails guarded paths" 2 "$(run_floor "$r" pull_request "$base" "$(git -C "$r" rev-parse HEAD)" "")"
+
 # 6. a PR whose base moved on (main got commits after the branch point) only scans the PR's own commits
 r="$(new_repo moved)"; bp="$(git -C "$r" rev-parse HEAD)"
 git -C "$r" switch -q -c feat/x; echo "y" > "$r/y.ts"; commit "$r"; head="$(git -C "$r" rev-parse HEAD)"

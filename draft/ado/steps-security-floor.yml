@@ -34,6 +34,11 @@ steps:
       set -euo pipefail
       if [ "$REASON" = "PullRequest" ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
         head="$(git rev-parse HEAD^2)"; base="$(git merge-base HEAD^1 HEAD^2)"; pr=true
+      elif [ "$REASON" = "PullRequest" ]; then
+        # A PR build without the merge commit would fall through to the push branch and skip the
+        # guarded-path check: fail instead.
+        echo "##vso[task.logissue type=error]PR build without a merge commit (HEAD^2); can't check the PR's range."
+        exit 1
       elif git rev-parse -q --verify HEAD^1 >/dev/null; then
         head="$(git rev-parse HEAD)"; base="$(git rev-parse HEAD^1)"; pr=false
       else
@@ -64,8 +69,9 @@ steps:
         # Same classes as review-loop's control-weakening rules (ci-config, scanner-config, git-hooks,
         # review-loop-config).
         guarded='(^|/)\.github/(workflows|actions)/|(^|/)azure-pipelines[^/]*\.ya?ml$|(^|/)\.azure-?pipelines?/|(^|/)\.pipelines/|(^|/)\.gitlab-ci\.ya?ml$|(^|/)\.(circleci|buildkite)/|(^|/)Jenkinsfile$|(^|/)bitbucket-pipelines\.ya?ml$|(^|/)\.gitleaks(\.toml|ignore)$|(^|/)\.semgrep(ignore|\.ya?ml)?(/|$)|(^|/)\.?trivy(ignore|\.ya?ml)$|(^|/)\.?osv-scanner\.toml$|(^|/)\.snyk$|(^|/)CODEOWNERS$|(^|/)\.gitattributes$|(^|/)\.gitmodules$|(^|/)\.(npmrc|yarnrc(\.yml)?)$|(^|/)pip\.conf$|(^|/)\.(husky|githooks)/|(^|/)lefthook\.ya?ml$|(^|/)\.pre-commit-config\.ya?ml$|(^|/)\.review-loop\.toml$'
-        changed="$(git diff --name-only "$base" "$head")"
-        hits="$(grep -Ei "$guarded" <<<"$changed" || true)"
+        # -z with --no-renames so non-ASCII names and moved-away guarded files are listed.
+        changed="$(git diff --name-only --no-renames -z "$base" "$head" -- | tr '\0' '\n')"
+        hits="$(grep -aEi "$guarded" <<<"$changed" || true)"
         if [ -n "$hits" ]; then
           echo "##vso[task.logissue type=error]This PR changes guarded config; it needs an approver with policy-bypass rights:"
           echo "$hits"

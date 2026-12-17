@@ -101,8 +101,9 @@ jobs:
           # Same classes as review-loop's control-weakening rules (ci-config, scanner-config, git-hooks,
           # review-loop-config).
           guarded='(^|/)\.github/(workflows|actions)/|(^|/)azure-pipelines[^/]*\.ya?ml$|(^|/)\.azure-?pipelines?/|(^|/)\.gitlab-ci\.ya?ml$|(^|/)\.(circleci|buildkite)/|(^|/)Jenkinsfile$|(^|/)bitbucket-pipelines\.ya?ml$|(^|/)\.gitleaks(\.toml|ignore)$|(^|/)\.semgrep(ignore|\.ya?ml)?(/|$)|(^|/)\.?trivy(ignore|\.ya?ml)$|(^|/)\.?osv-scanner\.toml$|(^|/)\.snyk$|(^|/)\.github/dependabot\.ya?ml$|(^|/)CODEOWNERS$|(^|/)\.gitattributes$|(^|/)\.gitmodules$|(^|/)\.(npmrc|yarnrc(\.yml)?)$|(^|/)pip\.conf$|(^|/)\.(husky|githooks)/|(^|/)lefthook\.ya?ml$|(^|/)\.pre-commit-config\.ya?ml$|(^|/)\.review-loop\.toml$'
-          changed="$(git diff --name-only "$BASE" "$HEAD_SHA")"
-          hits="$(grep -Ei "$guarded" <<<"$changed" || true)"
+          # -z with --no-renames so non-ASCII names and moved-away guarded files are listed.
+          changed="$(git diff --name-only --no-renames -z "$BASE" "$HEAD_SHA" -- | tr '\0' '\n')"
+          hits="$(grep -aEi "$guarded" <<<"$changed" || true)"
           if [ -n "$hits" ]; then
             echo "::error::This PR changes guarded config; it needs an admin merge past security-floor:"
             echo "$hits"
